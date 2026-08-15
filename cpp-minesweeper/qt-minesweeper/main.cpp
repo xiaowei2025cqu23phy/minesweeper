@@ -1,148 +1,105 @@
 #include <QApplication>
-#include <QPushButton>
 #include <QGridLayout>
 #include <QHBoxLayout>
-#include <QVBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
 #include <QMouseEvent>
-#include <vector>
-#include <random>
-#include <chrono>
+#include <QPushButton>
+#include <QTimerEvent>
+#include <QVBoxLayout>
+
+#include "game_logic.h"
 
 using namespace std;
 
-// ---------- Game logic (no Qt dependency) ----------
-struct GameLogic {
-    int rows, cols, mines;
-    vector<vector<int>> board; // -1 mine, >=0 number
-    vector<vector<bool>> revealed;
-    vector<vector<bool>> flagged;
-    int revealedCount = 0;
-    bool gameOver = false;
-    bool gameWon = false;
-    chrono::steady_clock::time_point startTime;
-
-    GameLogic(int r=9,int c=9,int m=10):rows(r),cols(c),mines(m){ reset(); }
-
-    void reset(){
-        board.assign(rows, vector<int>(cols, 0));
-        revealed.assign(rows, vector<bool>(cols,false));
-        flagged.assign(rows, vector<bool>(cols,false));
-        revealedCount = 0; gameOver=false; gameWon=false;
-        startTime = chrono::steady_clock::now();
-        placeMines(); calcNumbers();
-    }
-
-    void placeMines(){
-        vector<int> cells(rows*cols);
-        iota(cells.begin(), cells.end(), 0);
-        random_device rd; mt19937 g(rd());
-        shuffle(cells.begin(), cells.end(), g);
-        for(int i=0;i<mines && i<(int)cells.size();++i){
-            int id=cells[i]; int r=id/cols, c=id%cols; board[r][c]=-1;
-        }
-    }
-
-    void calcNumbers(){
-        for(int r=0;r<rows;++r) for(int c=0;c<cols;++c){
-            if(board[r][c]==-1) continue;
-            int cnt=0;
-            for(int dr=-1;dr<=1;++dr) for(int dc=-1;dc<=1;++dc){
-                int nr=r+dr, nc=c+dc;
-                if(nr>=0 && nr<rows && nc>=0 && nc<cols && board[nr][nc]==-1) cnt++;
-            }
-            board[r][c]=cnt;
-        }
-    }
-
-    bool inBounds(int r,int c) const { return r>=0 && r<rows && c>=0 && c<cols; }
-
-    void floodFill(int r,int c){
-        for(int dr=-1;dr<=1;++dr) for(int dc=-1;dc<=1;++dc){
-            int nr=r+dr, nc=c+dc;
-            if(inBounds(nr,nc) && !revealed[nr][nc] && !flagged[nr][nc]){
-                revealed[nr][nc]=true; revealedCount++;
-                if(board[nr][nc]==0) floodFill(nr,nc);
-            }
-        }
-    }
-
-    void reveal(int r,int c){
-        if(gameOver || !inBounds(r,c) || revealed[r][c] || flagged[r][c]) return;
-        revealed[r][c]=true; revealedCount++;
-        if(board[r][c]==-1){ gameOver=true; revealAllMines(); return; }
-        if(board[r][c]==0) floodFill(r,c);
-        checkWin();
-    }
-
-    void toggleFlag(int r,int c){ if(gameOver || !inBounds(r,c) || revealed[r][c]) return; flagged[r][c]=!flagged[r][c]; }
-    void revealAllMines(){ for(int r=0;r<rows;++r) for(int c=0;c<cols;++c) if(board[r][c]==-1) revealed[r][c]=true; }
-    void checkWin(){ int total=rows*cols; if(revealedCount==total-mines){ gameWon=true; gameOver=true; } }
+struct Difficulty {
+    const char* name;
+    int rows;
+    int cols;
+    int mines;
 };
 
-// ---------- Qt GUI (no Q_OBJECT — no moc needed) ----------
+static const Difficulty DIFFICULTIES[] = {
+    {"Easy", 9, 9, 10},
+    {"Medium", 16, 16, 40},
+    {"Hard", 16, 30, 99},
+};
+
 class MinesweeperWidget : public QWidget {
 public:
-    MinesweeperWidget(int rows=9, int cols=9, int mines=10, QWidget* parent=nullptr)
-        : QWidget(parent), logic(rows, cols, mines)
+    MinesweeperWidget(QWidget* parent = nullptr)
+        : QWidget(parent)
     {
-        QVBoxLayout *vl = new QVBoxLayout(this);
-        QHBoxLayout *top = new QHBoxLayout();
-        timerLabel = new QLabel("Time: 0s");
-        restartBtn = new QPushButton("Restart");
-        top->addWidget(timerLabel);
+        QVBoxLayout* vl = new QVBoxLayout(this);
+
+        // 顶部信息行：雷数 / 步数 / 时间 + Restart
+        QHBoxLayout* top = new QHBoxLayout();
+        minesLabel = new QLabel("Mines: 10");
+        stepsLabel = new QLabel("Steps: 0");
+        timeLabel = new QLabel("Time: 0s");
+        top->addWidget(minesLabel);
+        top->addSpacing(16);
+        top->addWidget(stepsLabel);
+        top->addSpacing(16);
+        top->addWidget(timeLabel);
         top->addStretch();
+        restartBtn = new QPushButton("Restart");
+        connect(restartBtn, &QPushButton::clicked, this, [this]() {
+            newGame(difficultyIndex);
+        });
         top->addWidget(restartBtn);
         vl->addLayout(top);
 
+        // 难度按钮行
+        QHBoxLayout* diffRow = new QHBoxLayout();
+        diffRow->addStretch();
+        for (int i = 0; i < 3; ++i) {
+            QPushButton* btn = new QPushButton(DIFFICULTIES[i].name);
+            btn->setFocusPolicy(Qt::NoFocus);
+            difficultyButtons.push_back(btn);
+            connect(btn, &QPushButton::clicked, this, [this, i]() {
+                newGame(i);
+            });
+            diffRow->addWidget(btn);
+        }
+        diffRow->addStretch();
+        vl->addLayout(diffRow);
+
         grid = new QGridLayout();
         grid->setSpacing(2);
-        buttons.resize(logic.rows, vector<QPushButton*>(logic.cols, nullptr));
-        for(int i=0;i<logic.rows;++i){
-            for(int j=0;j<logic.cols;++j){
-                QPushButton* b = new QPushButton(this);
-                b->setFixedSize(32,32);
-                b->setProperty("row", i);
-                b->setProperty("col", j);
-                buttons[i][j] = b;
-                grid->addWidget(b,i,j);
-                b->installEventFilter(this);
-                connect(b, &QPushButton::clicked, this, [this, b](){
-                    int r = b->property("row").toInt();
-                    int c = b->property("col").toInt();
-                    logic.reveal(r,c);
-                    refresh();
-                    if(logic.gameOver){
-                        QMessageBox::information(this, "Result",
-                            logic.gameWon ? "You Win!" : "Game Over!");
-                    }
-                });
-            }
-        }
         vl->addLayout(grid);
 
-        connect(restartBtn, &QPushButton::clicked, this, [this](){ logic.reset(); refresh(); });
-        startTimer(1000);
-        refresh();
+        startTimer(500);  // 计时器刷新
+        newGame(0);
     }
 
 protected:
-    void timerEvent(QTimerEvent*) override {
-        auto now = chrono::steady_clock::now();
-        auto sec = chrono::duration_cast<chrono::seconds>(now - logic.startTime).count();
-        timerLabel->setText(QString("Time: %1s").arg((long long)sec));
+    void timerEvent(QTimerEvent*) override
+    {
+        timeLabel->setText(QString("Time: %1s").arg((long long)logic.elapsedSeconds()));
     }
 
-    bool eventFilter(QObject* obj, QEvent* ev) override {
+    bool eventFilter(QObject* obj, QEvent* ev) override
+    {
         QPushButton* btn = qobject_cast<QPushButton*>(obj);
-        if(btn && ev->type() == QEvent::MouseButtonPress) {
+        if (btn && ev->type() == QEvent::MouseButtonPress) {
             QMouseEvent* me = static_cast<QMouseEvent*>(ev);
-            if(me->button() == Qt::RightButton) {
-                int r = btn->property("row").toInt();
-                int c = btn->property("col").toInt();
-                logic.toggleFlag(r,c);
+            int r = btn->property("row").toInt();
+            int c = btn->property("col").toInt();
+
+            if (me->button() == Qt::RightButton) {
+                logic.toggleFlag(r, c);
                 refresh();
+                return true;
+            }
+            if (me->button() == Qt::LeftButton) {
+                if (logic.revealed[r][c]) {
+                    logic.chord(r, c);
+                } else {
+                    logic.reveal(r, c);
+                }
+                refresh();
+                showResultOnce();
                 return true;
             }
         }
@@ -151,34 +108,139 @@ protected:
 
 private:
     GameLogic logic;
-    QGridLayout *grid;
+    QGridLayout* grid = nullptr;
     vector<vector<QPushButton*>> buttons;
-    QLabel *timerLabel;
-    QPushButton *restartBtn;
+    vector<vector<int>> lastStates;
+    QLabel *minesLabel = nullptr;
+    QLabel *stepsLabel = nullptr;
+    QLabel *timeLabel = nullptr;
+    QPushButton* restartBtn = nullptr;
+    vector<QPushButton*> difficultyButtons;
+    int difficultyIndex = 0;
+    bool resultShown = false;
 
-    void refresh(){
-        for(int i=0;i<logic.rows;++i){
-            for(int j=0;j<logic.cols;++j){
-                QPushButton* b = buttons[i][j];
-                if(logic.revealed[i][j]){
-                    if(logic.board[i][j]==-1){ b->setText("*"); b->setStyleSheet("background: #ff8080"); }
-                    else if(logic.board[i][j]==0){ b->setText(""); b->setStyleSheet("background: #ddd"); }
-                    else { b->setText(QString::number(logic.board[i][j])); b->setStyleSheet("background: #ddd; font-weight:bold"); }
-                    b->setEnabled(false);
-                }else{
-                    b->setEnabled(true);
-                    if(logic.flagged[i][j]){ b->setText("F"); b->setStyleSheet("background: #f0e68c"); }
-                    else { b->setText(""); b->setStyleSheet(""); }
+    void newGame(int diffIndex)
+    {
+        difficultyIndex = diffIndex;
+        const Difficulty& d = DIFFICULTIES[diffIndex];
+        logic.reset(d.rows, d.cols, d.mines);
+        resultShown = false;
+
+        for (size_t i = 0; i < difficultyButtons.size(); ++i) {
+            bool active = static_cast<int>(i) == diffIndex;
+            difficultyButtons[i]->setStyleSheet(
+                active ? "background: #2c3e50; color: white; font-weight: bold;"
+                       : "");
+        }
+
+        rebuildBoard();
+        refresh();
+    }
+
+    void rebuildBoard()
+    {
+        while (QLayoutItem* item = grid->takeAt(0)) {
+            if (QWidget* w = item->widget()) {
+                grid->removeWidget(w);
+                w->deleteLater();
+            }
+            delete item;
+        }
+        buttons.assign(logic.rows, vector<QPushButton*>(logic.cols, nullptr));
+        lastStates.assign(logic.rows, vector<int>(logic.cols, -1));
+
+        for (int r = 0; r < logic.rows; ++r) {
+            for (int c = 0; c < logic.cols; ++c) {
+                QPushButton* b = new QPushButton(this);
+                b->setFixedSize(30, 30);
+                b->setFocusPolicy(Qt::NoFocus);
+                b->setProperty("row", r);
+                b->setProperty("col", c);
+                b->installEventFilter(this);
+                buttons[r][c] = b;
+                grid->addWidget(b, r, c);
+            }
+        }
+    }
+
+    // 状态编码：-1 初始；0 隐藏；1 插旗；2 已翻开空白；
+    // 3..10 已翻开数字；100 已翻开地雷
+    static int cellState(const GameLogic& g, int r, int c)
+    {
+        if (g.revealed[r][c]) {
+            return g.board[r][c] == -1 ? 100 : 2 + g.board[r][c];
+        }
+        return g.flagged[r][c] ? 1 : 0;
+    }
+
+    static QString numberColor(int n)
+    {
+        switch (n) {
+        case 1: return "blue";
+        case 2: return "green";
+        case 3: return "red";
+        case 4: return "#000080";
+        case 5: return "brown";
+        case 6: return "teal";
+        case 7: return "black";
+        default: return "gray";
+        }
+    }
+
+    void refresh()
+    {
+        minesLabel->setText(QString("Mines: %1").arg(logic.minesLeft()));
+        stepsLabel->setText(QString("Steps: %1").arg(logic.steps));
+        timeLabel->setText(QString("Time: %1s").arg((long long)logic.elapsedSeconds()));
+
+        for (int r = 0; r < logic.rows; ++r) {
+            for (int c = 0; c < logic.cols; ++c) {
+                int state = cellState(logic, r, c);
+                if (state == lastStates[r][c]) continue;  // 未变化不重刷样式
+                lastStates[r][c] = state;
+
+                QPushButton* b = buttons[r][c];
+                if (state == 0) {
+                    b->setText("");
+                    b->setStyleSheet("");
+                } else if (state == 1) {
+                    b->setText("F");
+                    b->setStyleSheet("background: #f0e68c; font-weight: bold;");
+                } else if (state == 100) {
+                    bool exploded = r == logic.explodedRow && c == logic.explodedCol;
+                    b->setText("*");
+                    b->setStyleSheet(
+                        exploded ? "background: #e53935; color: white; font-weight: bold;"
+                                 : "background: #ffb3b3; color: black; font-weight: bold;");
+                } else if (state == 2) {
+                    b->setText("");
+                    b->setStyleSheet("background: #d9d9d9;");
+                } else {
+                    b->setText(QString::number(state - 2));
+                    b->setStyleSheet(
+                        QString("background: #d9d9d9; color: %1; font-weight: bold;")
+                            .arg(numberColor(state - 2)));
                 }
             }
         }
     }
+
+    void showResultOnce()
+    {
+        if (logic.gameOver && !resultShown) {
+            resultShown = true;
+            QMessageBox::information(
+                this, "Result", logic.gameWon ? "You Win!" : "Game Over!");
+        }
+    }
 };
 
-int main(int argc, char** argv){
+int main(int argc, char** argv)
+{
     QApplication app(argc, argv);
-    MinesweeperWidget w(9,9,10);
+    MinesweeperWidget w;
     w.setWindowTitle("Minesweeper (Qt)");
+    w.resize(560, 420);
     w.show();
     return app.exec();
 }

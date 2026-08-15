@@ -6,6 +6,7 @@
 *.lib
 *.dll
 *.a
+*.log
 build/
 cmake-build-*/
 
@@ -13,13 +14,26 @@ cmake-build-*/
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
+.coverage
+*.egg-info/
 
 # IDE
 .vs/
 .vscode/
+.idea/
+*.iml
 *.user
 *.suo
+
+# Node
+node_modules/
+npm-debug.log*
 
 # OS
 Thumbs.db
 .DS_Store
+Desktop.ini
+
+# 临时目录
+.tmp/

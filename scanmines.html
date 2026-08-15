@@ -94,7 +94,7 @@
             justify-content: center;
             align-items: center;
             font-weight: bold;
-            font-size: 1.2rem;
+            font-size: var(--cell-font, 1.2rem);
             cursor: pointer;
             user-select: none;
             transition: all 0.2s;
@@ -115,6 +115,11 @@
         .cell.mine {
             background: #ff4444;
             color: white;
+        }
+
+        .cell.exploded {
+            background: #d32f2f !important;
+            box-shadow: inset 0 0 0 3px #ffb74d;
         }
         
         .cell.flagged::before {
@@ -162,6 +167,34 @@
             font-size: 0.9rem;
             color: #6c757d;
         }
+
+        .difficulty-bar {
+            display: flex;
+            justify-content: center;
+            gap: 8px;
+            padding: 0 20px 14px;
+        }
+
+        .difficulty-btn {
+            background: #e9ecef;
+            border: 1px solid #ced4da;
+            border-radius: 5px;
+            padding: 6px 14px;
+            cursor: pointer;
+            font-weight: bold;
+            color: #495057;
+            transition: all 0.2s;
+        }
+
+        .difficulty-btn:hover {
+            background: #dee2e6;
+        }
+
+        .difficulty-btn.active {
+            background: #2c3e50;
+            color: white;
+            border-color: #2c3e50;
+        }
         
         .instructions p {
             margin-bottom: 5px;
@@ -201,7 +234,14 @@
         <div class="game-info">
             <div class="info-item">剩余地雷: <span id="minesLeft">10</span></div>
             <div class="info-item">步数: <span id="steps">0</span></div>
+            <div class="info-item">时间: <span id="time">0</span>s</div>
             <button id="restart">重新开始</button>
+        </div>
+
+        <div class="difficulty-bar">
+            <button id="difficultyEasy" class="difficulty-btn active">初级</button>
+            <button id="difficultyMedium" class="difficulty-btn">中级</button>
+            <button id="difficultyHard" class="difficulty-btn">高级</button>
         </div>
         
         <div class="game-board" id="gameBoard">
@@ -216,239 +256,13 @@
             <p><strong>游戏说明:</strong></p>
             <p>• 左键点击：揭示格子</p>
             <p>• 右键点击：标记/取消标记地雷（插旗）</p>
+            <p>• 左键点击已翻开的数字格：若周围旗帜数量与数字一致，自动翻开周围格子（连开）</p>
             <p>• 数字表示周围8个格子中的地雷数量</p>
+            <p>• 首次点击永远安全；计时从第一次点击开始</p>
             <p>• 避免点击到地雷，标记所有地雷或揭示所有安全格子获胜</p>
         </div>
     </div>
 
-    <script>
-        class Minesweeper {
-            constructor() {
-                this.boardSize = 9;
-                this.mineCount = 10;
-                this.board = [];
-                this.displayBoard = [];
-                this.gameOver = false;
-                this.gameWon = false;
-                this.steps = 0;
-                this.flaggedCells = 0;
-                this.revealedCells = 0;
-                
-                this.initializeGame();
-                this.createBoard();
-                this.placeMines();
-                this.calculateNumbers();
-                this.renderBoard();
-                this.setupEventListeners();
-            }
-            
-            initializeGame() {
-                // 初始化游戏板
-                this.board = Array(this.boardSize).fill().map(() => 
-                    Array(this.boardSize).fill(0)
-                );
-                this.displayBoard = Array(this.boardSize).fill().map(() => 
-                    Array(this.boardSize).fill('hidden')
-                );
-            }
-            
-            createBoard() {
-                const gameBoard = document.getElementById('gameBoard');
-                gameBoard.innerHTML = '';
-                gameBoard.style.gridTemplateColumns = `repeat(${this.boardSize}, 1fr)`;
-                
-                for (let i = 0; i < this.boardSize; i++) {
-                    for (let j = 0; j < this.boardSize; j++) {
-                        const cell = document.createElement('div');
-                        cell.className = 'cell';
-                        cell.dataset.row = i;
-                        cell.dataset.col = j;
-                        
-                        // 左键点击
-                        cell.addEventListener('click', () => this.revealCell(i, j));
-                        
-                        // 右键点击标记
-                        cell.addEventListener('contextmenu', (e) => {
-                            e.preventDefault();
-                            this.toggleFlag(i, j);
-                        });
-                        
-                        gameBoard.appendChild(cell);
-                    }
-                }
-            }
-            
-            placeMines() {
-                let minesPlaced = 0;
-                while (minesPlaced < this.mineCount) {
-                    const row = Math.floor(Math.random() * this.boardSize);
-                    const col = Math.floor(Math.random() * this.boardSize);
-                    
-                    if (this.board[row][col] !== 'mine') {
-                        this.board[row][col] = 'mine';
-                        minesPlaced++;
-                    }
-                }
-            }
-            
-            calculateNumbers() {
-                for (let i = 0; i < this.boardSize; i++) {
-                    for (let j = 0; j < this.boardSize; j++) {
-                        if (this.board[i][j] === 'mine') continue;
-                        
-                        let mineCount = 0;
-                        for (let di = -1; di <= 1; di++) {
-                            for (let dj = -1; dj <= 1; dj++) {
-                                const ni = i + di;
-                                const nj = j + dj;
-                                if (ni >= 0 && ni < this.boardSize && nj >= 0 && nj < this.boardSize) {
-                                    if (this.board[ni][nj] === 'mine') {
-                                        mineCount++;
-                                    }
-                                }
-                            }
-                        }
-                        this.board[i][j] = mineCount;
-                    }
-                }
-            }
-            
-            renderBoard() {
-                for (let i = 0; i < this.boardSize; i++) {
-                    for (let j = 0; j < this.boardSize; j++) {
-                        const cell = document.querySelector(`.cell[data-row="${i}"][data-col="${j}"]`);
-                        const cellState = this.displayBoard[i][j];
-                        const cellValue = this.board[i][j];
-                        
-                        cell.className = 'cell';
-                        
-                        if (cellState === 'revealed') {
-                            cell.classList.add('revealed');
-                            if (cellValue === 'mine') {
-                                cell.classList.add('mine');
-                                cell.textContent = '💣';
-                            } else if (cellValue > 0) {
-                                cell.classList.add(`number-${cellValue}`);
-                                cell.textContent = cellValue;
-                            } else {
-                                cell.textContent = '';
-                            }
-                        } else if (cellState === 'flagged') {
-                            cell.classList.add('flagged');
-                            cell.textContent = '';
-                        } else {
-                            cell.textContent = '';
-                        }
-                    }
-                }
-                
-                // 更新游戏信息
-                document.getElementById('minesLeft').textContent = this.mineCount - this.flaggedCells;
-                document.getElementById('steps').textContent = this.steps;
-            }
-            
-            revealCell(row, col) {
-                if (this.gameOver || this.displayBoard[row][col] !== 'hidden') return;
-                
-                this.steps++;
-                this.displayBoard[row][col] = 'revealed';
-                
-                if (this.board[row][col] === 'mine') {
-                    this.gameOver = true;
-                    this.revealAllMines();
-                    this.updateStatus('游戏结束！踩到地雷了！', 'lose');
-                } else {
-                    this.revealedCells++;
-                    
-                    // 如果是空白格子，递归揭示周围的格子
-                    if (this.board[row][col] === 0) {
-                        this.revealAdjacentCells(row, col);
-                    }
-                    
-                    // 检查胜利条件
-                    if (this.revealedCells === this.boardSize * this.boardSize - this.mineCount) {
-                        this.gameOver = true;
-                        this.gameWon = true;
-                        this.updateStatus('恭喜！你赢了！', 'win');
-                    }
-                }
-                
-                this.renderBoard();
-            }
-            
-            revealAdjacentCells(row, col) {
-                for (let di = -1; di <= 1; di++) {
-                    for (let dj = -1; dj <= 1; dj++) {
-                        const ni = row + di;
-                        const nj = col + dj;
-                        if (ni >= 0 && ni < this.boardSize && nj >= 0 && nj < this.boardSize) {
-                            if (this.displayBoard[ni][nj] === 'hidden') {
-                                this.displayBoard[ni][nj] = 'revealed';
-                                this.revealedCells++;
-                                if (this.board[ni][nj] === 0) {
-                                    this.revealAdjacentCells(ni, nj);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            
-            toggleFlag(row, col) {
-                if (this.gameOver || this.displayBoard[row][col] === 'revealed') return;
-                
-                if (this.displayBoard[row][col] === 'hidden') {
-                    this.displayBoard[row][col] = 'flagged';
-                    this.flaggedCells++;
-                } else if (this.displayBoard[row][col] === 'flagged') {
-                    this.displayBoard[row][col] = 'hidden';
-                    this.flaggedCells--;
-                }
-                
-                this.renderBoard();
-            }
-            
-            revealAllMines() {
-                for (let i = 0; i < this.boardSize; i++) {
-                    for (let j = 0; j < this.boardSize; j++) {
-                        if (this.board[i][j] === 'mine') {
-                            this.displayBoard[i][j] = 'revealed';
-                        }
-                    }
-                }
-            }
-            
-            updateStatus(message, status) {
-                const statusElement = document.getElementById('gameStatus');
-                statusElement.textContent = message;
-                statusElement.className = `game-status ${status}`;
-            }
-            
-            setupEventListeners() {
-                document.getElementById('restart').addEventListener('click', () => {
-                    this.restartGame();
-                });
-            }
-            
-            restartGame() {
-                this.gameOver = false;
-                this.gameWon = false;
-                this.steps = 0;
-                this.flaggedCells = 0;
-                this.revealedCells = 0;
-                
-                this.initializeGame();
-                this.placeMines();
-                this.calculateNumbers();
-                this.renderBoard();
-                this.updateStatus('游戏进行中...', '');
-            }
-        }
-
-        // 初始化游戏
-        document.addEventListener('DOMContentLoaded', () => {
-            new Minesweeper();
-        });
-    </script>
+    <script src="scanmines.js"></script>
 </body>
 </html>
