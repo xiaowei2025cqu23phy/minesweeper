@@ -76,9 +76,21 @@ C:\msys64\mingw64\bin\g++ -std=c++17 ^
 .\qt_minesweeper.exe
 ```
 
-也可用 CMake 或 Qt Creator 构建，详见 [qt-minesweeper/README.md](./cpp-minesweeper/qt-minesweeper/README.md)。
-
 > 需要先通过 MSYS2 安装 Qt6：`pacman -S mingw-w64-x86_64-qt6-base mingw-w64-x86_64-qt6-tools`
+
+**其他构建方式（任选其一）：**
+
+1. **Qt Creator**：直接用 Qt Creator 打开 `cpp-minesweeper/qt-minesweeper/` 目录，配置好 Qt6 Kit 后构建运行。
+
+2. **CMake（MSYS2 + MinGW）**：
+
+```powershell
+cd cpp-minesweeper/qt-minesweeper
+mkdir build && cd build
+cmake -S .. -B . -G "MinGW Makefiles" -DCMAKE_PREFIX_PATH="C:/msys64/mingw64"
+mingw32-make
+./qt_minesweeper.exe
+```
 
 ---
 
