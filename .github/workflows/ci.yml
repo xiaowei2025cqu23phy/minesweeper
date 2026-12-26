@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  logic:
+    name: Logic tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+      SDL_VIDEODRIVER: dummy
+      SDL_AUDIODRIVER: dummy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Python runtime for Pygame tests
+        run: python -m pip install -r requirements.txt
+      - name: Run Python and Web tests
+        run: python scripts/test_all.py --skip-cpp
+      - name: Run C++ logic tests
+        if: runner.os == 'Linux'
+        run: python scripts/test_all.py --skip-python --skip-web --skip-parity
+
+  qt:
+    name: Qt6 build and CTest (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Qt6 and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qt6-base-dev qt6-qpa-plugins cmake ninja-build
+      - name: Configure, build and test
+        run: python scripts/test_all.py --skip-python --skip-web --skip-cpp --skip-parity --qt

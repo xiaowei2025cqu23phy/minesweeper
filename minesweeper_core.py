@@ -24,18 +24,25 @@ DIFFICULTIES = {
 class MinesweeperCore:
     """扫雷核心逻辑。"""
 
-    def __init__(self, rows=9, cols=9, mines=10):
-        self.reset(rows, cols, mines)
+    def __init__(self, rows=9, cols=9, mines=10, seed=None):
+        self.reset(rows, cols, mines, seed)
 
-    def reset(self, rows=None, cols=None, mines=None):
-        """重置游戏。省略参数时沿用当前行列数与雷数。"""
+    def reset(self, rows=None, cols=None, mines=None, seed=None):
+        """沿用未指定的规格。默认生成新种子，传入旧种子可重玩。"""
         if rows is not None:
             self.rows = rows
         if cols is not None:
             self.cols = cols
-        if mines is not None:
-            # 雷数最多为格子数减一，保证总有一个安全格
-            self.mines = max(0, min(mines, self.rows * self.cols - 1))
+        if mines is None:
+            mines = self.mines
+        self.mines = max(0, min(mines, self.rows * self.cols - 1))
+
+        self._rng = random.Random(seed)
+        if seed is None:
+            seed = self._rng.getrandbits(64)
+            self._rng.seed(seed)
+        self.seed = seed
+        self._history = []
 
         self.board = [[0] * self.cols for _ in range(self.rows)]
         self.revealed = [[False] * self.cols for _ in range(self.rows)]
@@ -56,7 +63,8 @@ class MinesweeperCore:
     # ---------- 基本查询 ----------
 
     def in_bounds(self, row, col):
-        return 0 <= row < self.rows and 0 <= col < self.cols
+        return (isinstance(row, int) and isinstance(col, int)
+                and 0 <= row < self.rows and 0 <= col < self.cols)
 
     def elapsed(self):
         """当前用时（秒）。未开始返回 0，结束后返回冻结值。"""
@@ -74,6 +82,74 @@ class MinesweeperCore:
                 if (r, c) != (row, col):
                     yield r, c
 
+    # ---------- 撤销 ----------
+
+    def _save(self):
+        # 除三个矩阵和雷坐标集合外，游戏字段都是值类型。
+        # 随机源单独保存内部状态，避免把历史本身拷进快照。
+        state = {
+            key: value for key, value in vars(self).items()
+            if key not in ("_history", "_rng")
+        }
+        for name in ("board", "revealed", "flagged"):
+            state[name] = [row.copy() for row in state[name]]
+        state["mine_positions"] = self.mine_positions.copy()
+        self._history.append((state, self._rng.getstate()))
+
+    def can_undo(self):
+        return bool(self._history)
+
+    def undo(self):
+        """恢复上一步之前的完整状态，包括计时起止点。"""
+        if not self._history:
+            return False
+        state, rng_state = self._history.pop()
+        vars(self).update(state)
+        self._rng.setstate(rng_state)
+        return True
+
+    # ---------- 提示 ----------
+
+    def _hidden(self, row, col):
+        return not self.revealed[row][col] and not self.flagged[row][col]
+
+    def _frontier(self, row, col):
+        """按行优先收集未知邻格，并用旗数抵扣可见数字。"""
+        remaining = self.board[row][col]
+        hidden = []
+        for r, c in self._neighbors(row, col):
+            if self.flagged[r][c]:
+                remaining -= 1
+            elif not self.revealed[r][c]:
+                hidden.append((r, c))
+        return remaining, hidden
+
+    def hint(self):
+        """仅依据可见数字与玩家旗标推导。安全格优先于确定雷。"""
+        if self.game_over:
+            return None
+        if not self.mines_placed:
+            r, c = self.rows // 2, self.cols // 2
+            if self.in_bounds(r, c) and self._hidden(r, c):
+                return {"action": "reveal", "row": r, "col": c}
+            for r in range(self.rows):
+                for c in range(self.cols):
+                    if self._hidden(r, c):
+                        return {"action": "reveal", "row": r, "col": c}
+            return None
+
+        for action in ("reveal", "flag"):
+            for row in range(self.rows):
+                for col in range(self.cols):
+                    if not self.revealed[row][col] or self.board[row][col] <= 0:
+                        continue
+                    remaining, hidden = self._frontier(row, col)
+                    expected = 0 if action == "reveal" else len(hidden)
+                    if hidden and remaining == expected:
+                        r, c = hidden[0]
+                        return {"action": action, "row": r, "col": c}
+        return None
+
     # ---------- 布雷 ----------
 
     def _place_mines(self, safe_row, safe_col):
@@ -87,18 +163,20 @@ class MinesweeperCore:
             for c in range(self.cols)
             if (r, c) not in forbidden
         ]
-        count = min(self.mines, len(candidates))
-        self.mine_positions = set(random.sample(candidates, count))
+        self.mines = min(self.mines, len(candidates))
+        self.mine_positions = set(self._rng.sample(candidates, self.mines))
         self._compute_numbers()
         self.mines_placed = True
 
     def set_mines(self, positions):
-        """确定性布雷（供测试与自定义关卡使用）。"""
+        """确定性布雷，保留翻开与旗标状态，清除旧棋盘的撤销历史。"""
         self.mine_positions = {
             (r, c) for r, c in positions if self.in_bounds(r, c)
         }
+        self.mines = len(self.mine_positions)
         self._compute_numbers()
         self.mines_placed = True
+        self._history.clear()
 
     def _compute_numbers(self):
         for r in range(self.rows):
@@ -120,8 +198,10 @@ class MinesweeperCore:
         if self.revealed[row][col] or self.flagged[row][col]:
             return
 
+        self._save()
         if not self.mines_placed:
             self._place_mines(row, col)
+        if self._start_time is None:
             self._start_time = time.monotonic()
 
         self.steps += 1
@@ -165,6 +245,7 @@ class MinesweeperCore:
             return
         if self.revealed[row][col]:
             return
+        self._save()
         if self.flagged[row][col]:
             self.flagged[row][col] = False
             self.flagged_count -= 1
@@ -181,15 +262,15 @@ class MinesweeperCore:
         if not self.revealed[row][col] or self.board[row][col] <= 0:
             return
 
-        flags = sum(
-            1 for r, c in self._neighbors(row, col) if self.flagged[r][c]
-        )
-        if flags != self.board[row][col]:
+        remaining, hidden = self._frontier(row, col)
+        if remaining != 0 or not hidden:
             return
 
+        self._save()
         self.steps += 1
-        for nr, nc in self._neighbors(row, col):
-            if not self.revealed[nr][nc] and not self.flagged[nr][nc]:
+        for nr, nc in hidden:
+            # 前面的空白格扩散可能已经翻开了后面的邻格。
+            if not self.revealed[nr][nc]:
                 self._open(nr, nc)
                 if self.game_over:
                     break
